@@ -1,133 +1,172 @@
 import { NextRequest, NextResponse } from "next/server"
-import { spawn } from "child_process"
-import path from "path"
+
+// 全局变量：缓存相关
+let cachedSig3: string | null = null
+let lastFetchTime: number | null = null
+const CACHE_TTL = 5 * 60 * 1000 // 缓存有效期：5分钟（毫秒）
+const PRE_REFRESH_TIME = 1 * 60 * 1000 // 预刷新时间：1分钟（毫秒）
+
+/**
+ * 从 FastAPI 服务获取 sig3 参数
+ * @param url 目标 URL
+ * @returns sig3 参数
+ */
+async function fetchSig3FromService(url: string): Promise<string> {
+  try {
+    const requestData = { url }
+    
+    // 使用 AbortController 实现 10 秒超时
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 10000) // 10秒超时
+    
+    try {
+      const response = await fetch("http://localhost:8000/get_sig3", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(requestData),
+        signal: controller.signal, // 绑定 AbortController 的 signal
+      })
+      
+      // 清除超时计时器
+      clearTimeout(timeoutId)
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(errorData.detail || `FastAPI 服务返回错误: ${response.status}`)
+      }
+
+      const data = await response.json()
+      
+      if (data.status === "success" && data.__NS_sig3) {
+        return data.__NS_sig3
+      } else {
+        throw new Error(data.message || "获取 sigi3 失败")
+      }
+    } catch (error: any) {
+      // 清除超时计时器
+      clearTimeout(timeoutId)
+      
+      // 捕获 AbortError，抛出友好的超时错误
+      if (error.name === "AbortError") {
+        throw new Error("请求超时")
+      }
+      throw error
+    }
+  } catch (error) {
+    console.error("请求 FastAPI 服务失败:", error)
+    throw error
+  }
+}
+
+/**
+ * 后台刷新 sig3 缓存
+ */
+async function refreshSig3InBackground(url: string): Promise<void> {
+  try {
+    const newSig3 = await fetchSig3FromService(url)
+    cachedSig3 = newSig3
+    lastFetchTime = Date.now()
+    console.log("✅ 后台刷新 sig3 缓存成功")
+  } catch (error) {
+    console.error("❌ 后台刷新 sig3 缓存失败:", error)
+    // 后台刷新失败不影响用户使用
+  }
+}
+
+/**
+ * 检查缓存是否新鲜
+ */
+function isCacheFresh(): boolean {
+  if (!lastFetchTime) return false
+  const now = Date.now()
+  return (now - lastFetchTime) < CACHE_TTL
+}
+
+/**
+ * 检查是否需要预刷新
+ */
+function shouldPreRefresh(): boolean {
+  if (!lastFetchTime) return false
+  const now = Date.now()
+  return (CACHE_TTL - (now - lastFetchTime)) < PRE_REFRESH_TIME
+}
 
 export async function POST(req: NextRequest) {
   try {
-    const projectRoot = process.cwd()
-    const pythonScriptPath = path.join(
-      projectRoot,
-      "爬虫进阶",
-      "第一章js逆向",
-      "012lessons",
-      "textdemo.py"
-    )
-
-    const fs = require('fs')
-    if (!fs.existsSync(pythonScriptPath)) {
-      return NextResponse.json(
-        {
-          status: "error",
-          __NS_sig3: null,
-          message: `Python 脚本不存在: ${pythonScriptPath}`,
-        },
-        { status: 404 }
-      )
+    // 解析请求体，获取可能的 url 参数
+    let url = "https://cp.kuaishou.com/rest/v2/creator/pc/authority/account/current"
+    
+    try {
+      const body = await req.json()
+      if (body && body.url) {
+        url = body.url
+      }
+    } catch (error) {
+      // 请求体解析失败，使用默认 url
     }
 
-    try {
-      const params = {
-        url: "https://cp.kuaishou.com/rest/v2/creator/pc/authority/account/current"
+    // 检查缓存状态
+    if (cachedSig3 && isCacheFresh()) {
+      // 缓存新鲜
+      if (shouldPreRefresh()) {
+        // 快过期了，后台异步刷新
+        console.log("🔄 缓存快过期，后台刷新中...")
+        refreshSig3InBackground(url)
       }
-      const paramsJson = JSON.stringify(params)
-
-      const result = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-        const pythonProcess = spawn("python", [pythonScriptPath, paramsJson], {
-          cwd: projectRoot,
-        })
-
-        let stdout = ""
-        let stderr = ""
-
-        pythonProcess.stdout.on("data", (data) => {
-          stdout += data.toString()
-        })
-
-        pythonProcess.stderr.on("data", (data) => {
-          stderr += data.toString()
-        })
-
-        pythonProcess.on("close", (code) => {
-          if (code === 0) {
-            resolve({ stdout, stderr })
-          } else {
-            reject(new Error(`Python 进程退出，代码: ${code}, 错误: ${stderr}`))
-          }
-        })
-
-        pythonProcess.on("error", (error) => {
-          reject(error)
-        })
-      })
-
-      if (result.stderr && result.stderr.trim().length > 0) {
-        console.error("Python 脚本错误:", result.stderr)
+      
+      // 直接返回缓存的 sig3
+      console.log("✅ 使用缓存的 sig3")
+      return NextResponse.json(
+        {
+          status: "success",
+          __NS_sig3: cachedSig3,
+        },
+        { status: 200 }
+      )
+    } else {
+      // 缓存过期或不存在，同步刷新
+      console.log("🔄 缓存过期，同步刷新中...")
+      try {
+        const newSig3 = await fetchSig3FromService(url)
+        // 更新缓存
+        cachedSig3 = newSig3
+        lastFetchTime = Date.now()
+        
+        console.log("✅ 同步刷新 sig3 成功")
         return NextResponse.json(
           {
-            status: "error",
-            __NS_sig3: null,
-            message: "sigi3 计算失败",
+            status: "success",
+            __NS_sig3: newSig3,
           },
-          { status: 500 }
+          { status: 200 }
         )
-      }
-
-      const output = result.stdout.trim()
-      
-      try {
-        const parsedOutput = JSON.parse(output)
-        
-        if (parsedOutput.status === "success") {
+      } catch (error: any) {
+        // 同步刷新失败
+        if (cachedSig3) {
+          // 虽然缓存过期，但还有旧值，返回旧值
+          console.log("⚠️  同步刷新失败，使用过期缓存")
           return NextResponse.json(
             {
               status: "success",
-              __NS_sig3: parsedOutput.__NS_sig3,
+              __NS_sig3: cachedSig3,
             },
             { status: 200 }
           )
         } else {
+          // 完全没有缓存，返回错误
+          console.error("❌ 无缓存且刷新失败:", error)
           return NextResponse.json(
             {
               status: "error",
               __NS_sig3: null,
-              message: parsedOutput.message || "sigi3 计算失败",
+              message: `获取 sigi3 失败: ${error.message || "未知错误"}`,
             },
             { status: 500 }
           )
         }
-      } catch (parseError) {
-        console.error("解析 Python 输出失败:", parseError)
-        console.error("Python 输出内容:", output)
-        return NextResponse.json(
-          {
-            status: "error",
-            __NS_sig3: null,
-            message: "解析 sigi3 结果失败",
-          },
-          { status: 500 }
-        )
       }
-    } catch (execError: any) {
-      if (execError.killed || execError.signal === "SIGTERM") {
-        return NextResponse.json(
-          {
-            status: "error",
-            __NS_sig3: null,
-            message: "请求超时",
-          },
-          { status: 500 }
-        )
-      }
-
-      console.error("执行 Python 脚本失败:", execError)
-      return NextResponse.json(
-        {
-          status: "error",
-          __NS_sig3: null,
-          message: `sigi3 计算失败: ${execError.message || "未知错误"}`,
-        },
-        { status: 500 }
-      )
     }
   } catch (error) {
     console.error("API 接口错误:", error)
