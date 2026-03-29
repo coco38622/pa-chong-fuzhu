@@ -1,6 +1,8 @@
 import Navbar from "@/components/Navbar"
 import Hero from "@/components/Hero"
 import Pricing from "@/components/Pricing"
+import ScrapeForm from "@/components/ScrapeForm"
+import KuaishouSigi3 from "@/components/KuaishouSigi3"
 
 export default function Home() {
   return (
@@ -8,6 +10,8 @@ export default function Home() {
       <Navbar />
       <main>
         <Hero />
+        <ScrapeForm />
+        <KuaishouSigi3 />
         <Pricing />
       </main>
       <footer className="bg-gray-900 text-white py-12">

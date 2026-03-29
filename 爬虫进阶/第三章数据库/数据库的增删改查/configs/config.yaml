@@ -1,0 +1,4 @@
+# 数据库
+Database:
+  sqlite:
+    StudentDB: data/db_folder/sqlite_test.db
