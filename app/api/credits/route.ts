@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
 
     if (code && coupons[code.toUpperCase()]) {
       const addAmount = coupons[code.toUpperCase()];
-      await prisma.user.update({
+      const updated = await prisma.user.update({
         where: { email: session.user.email },
         data: {
           creditsRemaining: { increment: addAmount },
@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ 
         success: true, 
         message: `Added ${addAmount} credits!`,
-        newBalance: user.creditsRemaining + addAmount 
+        newBalance: updated.creditsRemaining 
       });
     }
 
